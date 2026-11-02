@@ -1750,6 +1750,7 @@ def crear_pagos_desde_abonos():
             "pagos_creados": creados,
             "pagos_ya_existentes": ya_existentes,
         }
+
 @app.get("/api/pagos")
 def listar_pagos():
     with SessionLocal() as db:
@@ -1768,12 +1769,32 @@ def listar_pagos():
                 pago.movimiento_bancario_id,
             )
 
+            monto_pago = Decimal(str(pago.monto_pago or 0))
+
+            monto_aplicado = db.scalar(
+                select(func.coalesce(func.sum(AplicacionPago.monto_aplicado), 0))
+                .where(AplicacionPago.pago_id == pago.id)
+            )
+
+            monto_aplicado = Decimal(str(monto_aplicado or 0))
+            saldo_disponible = monto_pago - monto_aplicado
+
+            # Determinar estado según las aplicaciones reales.
+            if monto_aplicado <= 0:
+                estado = "pendiente"
+            elif monto_aplicado < monto_pago:
+                estado = "parcialmente_conciliado"
+            else:
+                estado = "conciliado"
+
             resultado.append({
                 "pago_id": pago.id,
                 "fecha_pago": pago.fecha_pago.isoformat()
                 if pago.fecha_pago else None,
-                "monto_pago": float(pago.monto_pago),
-                "estado": pago.estado,
+                "monto_pago": float(monto_pago),
+                "monto_aplicado": float(monto_aplicado),
+                "saldo_disponible": float(saldo_disponible),
+                "estado": estado,
                 "cliente_id": pago.cliente_id,
                 "movimiento_bancario_id": pago.movimiento_bancario_id,
                 "descripcion": movimiento.descripcion_original
@@ -1785,6 +1806,241 @@ def listar_pagos():
             })
 
         return resultado
+
+
+@app.get("/api/pagos/{pago_id}/historial")
+def historial_pago(pago_id: int):
+    with SessionLocal() as db:
+        pago = db.get(Pago, pago_id)
+
+        if not pago:
+            raise HTTPException(
+                status_code=404,
+                detail="Pago no encontrado.",
+            )
+
+        monto_original = Decimal(str(pago.monto_pago or 0))
+
+        aplicaciones = db.scalars(
+            select(AplicacionPago)
+            .where(AplicacionPago.pago_id == pago_id)
+            .order_by(
+                AplicacionPago.fecha_aplicacion.asc(),
+                AplicacionPago.id.asc(),
+            )
+        ).all()
+
+        total_aplicado = sum(
+            (
+                Decimal(str(item.monto_aplicado or 0))
+                for item in aplicaciones
+            ),
+            Decimal("0"),
+        )
+
+        saldo_disponible = monto_original - total_aplicado
+
+        # Recuperar documentos utilizados.
+        documentos_ids = {
+            item.documento_id for item in aplicaciones
+        }
+
+        documentos = {}
+
+        if documentos_ids:
+            documentos_lista = db.scalars(
+                select(DocumentoTributario).where(
+                    DocumentoTributario.id.in_(documentos_ids)
+                )
+            ).all()
+
+            documentos = {
+                doc.id: doc for doc in documentos_lista
+            }
+
+        # Recuperar usuarios de las aplicaciones.
+        usuarios_ids = {
+            item.usuario_id
+            for item in aplicaciones
+            if item.usuario_id is not None
+        }
+
+        usuarios = {}
+
+        if usuarios_ids:
+            usuarios_lista = db.scalars(
+                select(Usuario).where(
+                    Usuario.id.in_(usuarios_ids)
+                )
+            ).all()
+
+            usuarios = {
+                usuario.id: usuario
+                for usuario in usuarios_lista
+            }
+
+        resultado_aplicaciones = []
+
+        for item in aplicaciones:
+            documento = documentos.get(item.documento_id)
+            usuario = usuarios.get(item.usuario_id)
+
+            resultado_aplicaciones.append({
+                "id": item.id,
+                "documento_id": item.documento_id,
+                "tipo_documento": documento.tipo_documento
+                if documento else None,
+                "folio": documento.folio
+                if documento else None,
+                "rut_cliente": documento.rut_cliente
+                if documento else None,
+                "razon_social": documento.razon_social
+                if documento else None,
+                "fecha_documento": documento.fecha_documento.isoformat()
+                if documento and documento.fecha_documento else None,
+                "fecha_aplicacion": item.fecha_aplicacion.isoformat()
+                if item.fecha_aplicacion else None,
+                "fecha_registro": item.creado_en.isoformat()
+                if item.creado_en else None,
+                "monto_aplicado": float(
+                    Decimal(str(item.monto_aplicado or 0))
+                ),
+                "saldo_pendiente_actual": float(
+                    Decimal(str(documento.saldo_pendiente or 0))
+                ) if documento else None,
+                "usuario": {
+                    "id": usuario.id,
+                    "nombre": usuario.nombre,
+                } if usuario else None,
+                "observaciones": item.observaciones,
+            })
+
+        # Recuperar revisiones del pago.
+        revisiones = db.scalars(
+            select(RevisionConciliacion)
+            .where(RevisionConciliacion.pago_id == pago_id)
+            .order_by(
+                RevisionConciliacion.fecha_revision.asc(),
+                RevisionConciliacion.id.asc(),
+            )
+        ).all()
+
+        revisiones_ids = {
+            revision.id for revision in revisiones
+        }
+
+        detalles = []
+
+        if revisiones_ids:
+            detalles = db.scalars(
+                select(DetalleRevisionConciliacion)
+                .where(
+                    DetalleRevisionConciliacion.revision_id.in_(
+                        revisiones_ids
+                    )
+                )
+                .order_by(DetalleRevisionConciliacion.id.asc())
+            ).all()
+
+        # Recuperar documentos de las propuestas.
+        documentos_revision_ids = {
+            detalle.documento_id for detalle in detalles
+        }
+
+        if documentos_revision_ids:
+            documentos_revision = db.scalars(
+                select(DocumentoTributario).where(
+                    DocumentoTributario.id.in_(
+                        documentos_revision_ids
+                    )
+                )
+            ).all()
+
+            for doc in documentos_revision:
+                documentos[doc.id] = doc
+
+        # Recuperar usuarios de las revisiones.
+        usuarios_revision_ids = {
+            revision.usuario_id
+            for revision in revisiones
+            if revision.usuario_id is not None
+        }
+
+        if usuarios_revision_ids:
+            usuarios_revision = db.scalars(
+                select(Usuario).where(
+                    Usuario.id.in_(usuarios_revision_ids)
+                )
+            ).all()
+
+            for usuario in usuarios_revision:
+                usuarios[usuario.id] = usuario
+
+        detalles_por_revision = {}
+
+        for detalle in detalles:
+            detalles_por_revision.setdefault(
+                detalle.revision_id, []
+            ).append(detalle)
+
+        resultado_revisiones = []
+
+        for revision in revisiones:
+            usuario = usuarios.get(revision.usuario_id)
+
+            resultado_detalles = []
+
+            for detalle in detalles_por_revision.get(
+                revision.id, []
+            ):
+                documento = documentos.get(detalle.documento_id)
+
+                resultado_detalles.append({
+                    "documento_id": detalle.documento_id,
+                    "tipo_documento": documento.tipo_documento
+                    if documento else None,
+                    "folio": documento.folio
+                    if documento else None,
+                    "monto_propuesto": float(
+                        Decimal(str(detalle.monto_propuesto or 0))
+                    ),
+                    "observaciones": detalle.observaciones,
+                })
+
+            resultado_revisiones.append({
+                "id": revision.id,
+                "estado": revision.estado,
+                "fecha_revision": revision.fecha_revision.isoformat()
+                if revision.fecha_revision else None,
+                "fecha_registro": revision.creado_en.isoformat()
+                if revision.creado_en else None,
+                "usuario": {
+                    "id": usuario.id,
+                    "nombre": usuario.nombre,
+                } if usuario else None,
+                "cliente_propuesto_id": revision.cliente_propuesto_id,
+                "cliente_confirmado_id": revision.cliente_confirmado_id,
+                "observaciones": revision.observaciones,
+                "evidencia_propuesta": revision.evidencia_propuesta,
+                "detalles": resultado_detalles,
+            })
+
+        return {
+            "pago": {
+                "id": pago.id,
+                "fecha_pago": pago.fecha_pago.isoformat()
+                if pago.fecha_pago else None,
+                "monto_original": float(monto_original),
+                "total_aplicado": float(total_aplicado),
+                "saldo_disponible": float(saldo_disponible),
+                "estado": pago.estado,
+                "moneda": pago.moneda,
+            },
+            "aplicaciones": resultado_aplicaciones,
+            "revisiones": resultado_revisiones,
+        }
+
+
 @app.get("/api/pagos/{pago_id}/propuestas-conciliacion")
 def propuestas_conciliacion(pago_id: int):
     with SessionLocal() as db:
@@ -1809,77 +2065,131 @@ def propuestas_conciliacion(pago_id: int):
 
         monto_pago = Decimal(pago.monto_pago)
 
+                # ---------------------------------------------------------
+        # EXCLUIR DEPOSITOS DE EFECTIVO Y VALES VISTA
         # ---------------------------------------------------------
+
+        descripcion_movimiento = (
+            movimiento.descripcion_original or ""
+        ).strip().lower()
+
+        descripcion_normalizada = (
+            descripcion_movimiento.replace("ó", "o")
+        )
+
+        es_deposito = any(
+            tipo in descripcion_normalizada
+            for tipo in [
+                "deposito en efectivo",
+                "deposito con vales vista",
+            ]
+        )
+
+        if es_deposito:
+            return {
+                "pago_id": pago.id,
+                "fecha_pago": pago.fecha_pago,
+                "monto_pago": float(monto_pago),
+                "rut_pagador_detectado": movimiento.rut_pagador_detectado,
+                "nombre_pagador_detectado": movimiento.nombre_pagador_detectado,
+                "descripcion_original": movimiento.descripcion_original,
+                "propuestas": [],
+            }
+
+               # ---------------------------------------------------------
         # 1. Identificar clientes candidatos
         # ---------------------------------------------------------
+
+        def clave_rut(valor):
+            rut = normalizar_rut(valor)
+            if not rut:
+                return None
+            return rut.replace("-", "")
+
+        rut_detectado = clave_rut(
+            movimiento.rut_pagador_detectado
+        )
+
         clientes_candidatos = []
 
-        if pago.cliente_id:
-            clientes_candidatos.append(pago.cliente_id)
+        # ---------------------------------------------------------
+        # 2. Identificar clientes según el RUT detectado
+        # ---------------------------------------------------------
 
-        if pago.pagador_id:
-            pagador = db.get(
-                Pagador,
-                pago.pagador_id,
-            )
-
-            if pagador and pagador.cliente_id:
-                if pagador.cliente_id not in clientes_candidatos:
-                    clientes_candidatos.append(pagador.cliente_id)
-
-        # También buscamos clientes cuyo RUT corresponda
-        # directamente al RUT del pagador detectado.
-        if movimiento.rut_pagador_detectado:
-            rut_detectado = normalizar_rut(
-                movimiento.rut_pagador_detectado
-            )
+        if rut_detectado:
             clientes_encontrados = db.scalars(
                 select(Cliente)
             ).all()
 
-            for cliente in clientes_encontrados:
-                if normalizar_rut(cliente.rut) == rut_detectado:
-                    if cliente.id not in clientes_candidatos:
-                        clientes_candidatos.append(cliente.id)
-
-        # ---------------------------------------------------------
-        # ---------------------------------------------------------
-        # 2. Identificar clientes por texto bancario solo si no hay
-        #    un RUT detectado que no coincide con ning?n cliente.
-        # ---------------------------------------------------------
-        rut_detectado = normalizar_rut(
-            movimiento.rut_pagador_detectado
-        )
-
-        if movimiento.descripcion_original and not rut_detectado:
-            descripcion = movimiento.descripcion_original.strip()
-
-            palabras = [
-                palabra.strip(".,;:/-_()[]{}")
-                for palabra in descripcion.split()
-                if len(palabra.strip(".,;:/-_()[]{}")) >= 4
+            clientes_candidatos = [
+                cliente.id
+                for cliente in clientes_encontrados
+                if clave_rut(cliente.rut) == rut_detectado
             ]
 
-            clientes_por_texto = []
+            # Si existe RUT bancario, no buscamos por texto
+            # ni permitimos facturas de otros clientes.
 
-            for palabra in palabras:
-                clientes_encontrados = db.scalars(
-                    select(Cliente).where(
-                        (Cliente.razon_social.ilike(f"%{palabra}%"))
-                        | (Cliente.nombre_fantasia.ilike(f"%{palabra}%"))
+        else:
+            # -----------------------------------------------------
+            # 3. Si no existe RUT, utilizar cliente o pagador
+            # -----------------------------------------------------
+
+            if pago.cliente_id:
+                clientes_candidatos.append(pago.cliente_id)
+
+            if pago.pagador_id:
+                pagador = db.get(
+                    Pagador,
+                    pago.pagador_id
+                )
+
+                if (
+                    pagador
+                    and pagador.cliente_id
+                    and pagador.cliente_id not in clientes_candidatos
+                ):
+                    clientes_candidatos.append(
+                        pagador.cliente_id
                     )
-                ).all()
 
-                for cliente in clientes_encontrados:
-                    if cliente.id not in clientes_por_texto:
-                        clientes_por_texto.append(cliente.id)
+            # Buscar por texto solamente si no existe
+            # identificación previa del cliente.
 
-            for cliente_id in clientes_por_texto:
-                if cliente_id not in clientes_candidatos:
-                    clientes_candidatos.append(cliente_id)
+            if (
+                not clientes_candidatos
+                and movimiento.descripcion_original
+            ):
+                descripcion = movimiento.descripcion_original.strip()
 
-        # 3. Obtener documentos candidatos
+                palabras = [
+                    palabra.strip(".,;:/-_()[]{}")
+                    for palabra in descripcion.split()
+                    if len(
+                        palabra.strip(".,;:/-_()[]{}")
+                    ) >= 4
+                ]
+
+                for palabra in palabras:
+                    clientes_encontrados = db.scalars(
+                        select(Cliente).where(
+                            (Cliente.razon_social.ilike(f"%{palabra}%"))
+                            | (
+                                Cliente.nombre_fantasia.ilike(
+                                    f"%{palabra}%"
+                                )
+                            )
+                        )
+                    ).all()
+
+                    for cliente in clientes_encontrados:
+                        if cliente.id not in clientes_candidatos:
+                            clientes_candidatos.append(cliente.id)
+
         # ---------------------------------------------------------
+        # 4. Obtener documentos candidatos
+        # ---------------------------------------------------------
+
         documentos = []
 
         if clientes_candidatos:
@@ -1889,17 +2199,16 @@ def propuestas_conciliacion(pago_id: int):
                 )
             ).all()
 
-            ruts_clientes = [
-                cliente.rut
+            ruts_clientes = {
+                clave_rut(cliente.rut)
                 for cliente in clientes
-                if cliente.rut
-            ]
+                if clave_rut(cliente.rut)
+            }
 
             if ruts_clientes:
-                documentos = db.scalars(
+                documentos_encontrados = db.scalars(
                     select(DocumentoTributario)
                     .where(
-                        DocumentoTributario.rut_cliente.in_(ruts_clientes),
                         DocumentoTributario.saldo_pendiente > 0,
                         DocumentoTributario.fecha_documento <= pago.fecha_pago,
                     )
@@ -1909,39 +2218,34 @@ def propuestas_conciliacion(pago_id: int):
                     )
                 ).all()
 
-        # ---------------------------------------------------------
-        # ---------------------------------------------------------
-        # 4. No buscar facturas de otros clientes por monto y fecha
-        #    cuando el pagador no est? identificado.
-        # ---------------------------------------------------------
-        if not documentos and not rut_detectado:
-            documentos = db.scalars(
-                select(DocumentoTributario)
-                .where(
-                    DocumentoTributario.saldo_pendiente > 0,
-                    DocumentoTributario.fecha_documento <= pago.fecha_pago,
-                )
-                .order_by(
-                    DocumentoTributario.fecha_documento.desc(),
-                    DocumentoTributario.folio.desc(),
-                )
-                .limit(300)
-            ).all()
+                documentos = [
+                    doc
+                    for doc in documentos_encontrados
+                    if clave_rut(doc.rut_cliente) in ruts_clientes
+                ]
 
+        else:
+            # Búsqueda general solo cuando no existe
+            # RUT, cliente ni pagador identificado.
+
+            if not rut_detectado:
+                documentos_encontrados = db.scalars(
+                    select(DocumentoTributario)
+                    .where(
+                        DocumentoTributario.saldo_pendiente > 0,
+                        DocumentoTributario.fecha_documento <= pago.fecha_pago,
+                    )
+                    .order_by(
+                        DocumentoTributario.fecha_documento.desc(),
+                        DocumentoTributario.folio.desc(),
+                    )
+                    .limit(300)
+                ).all()
+
+                documentos = documentos_encontrados
+ 
+        
         # ---------------------------------------------------------
-
-
-
-        # ---------------------------------------------------------
-        # 4.1. Si el banco detect? un RUT, exigir coincidencia exacta.
-        # Nunca proponer documentos de otro contribuyente.
-        if rut_detectado:
-            documentos = [
-                doc
-                for doc in documentos
-                if normalizar_rut(doc.rut_cliente) == rut_detectado
-            ]
-
         # 5. Evaluar documentos individuales y combinaciones
         # ---------------------------------------------------------
         propuestas = []
@@ -2204,14 +2508,12 @@ class AceptarPropuestaRequest(BaseModel):
     cliente_id: int | None = None
     observaciones: str | None = None
 
-
 @app.post("/api/pagos/{pago_id}/aceptar-propuesta")
 def aceptar_propuesta_conciliacion(
     pago_id: int,
     datos: AceptarPropuestaRequest,
 ):
     from datetime import datetime
-    from sqlalchemy import select
 
     if not datos.documentos:
         raise HTTPException(
@@ -2234,12 +2536,13 @@ def aceptar_propuesta_conciliacion(
         )
 
     total_aplicado = sum(
-        (d.monto_aplicado for d in datos.documentos),
+        (Decimal(str(d.monto_aplicado)) for d in datos.documentos),
         Decimal("0.00"),
     )
 
     with SessionLocal() as db:
         try:
+            # 1. Bloquear el pago para evitar aplicaciones simultáneas.
             pago = db.scalar(
                 select(Pago)
                 .where(Pago.id == pago_id)
@@ -2252,34 +2555,43 @@ def aceptar_propuesta_conciliacion(
                     detail="Pago no encontrado.",
                 )
 
-            if pago.estado == "conciliado":
-                raise HTTPException(
-                    status_code=409,
-                    detail="Este pago ya está conciliado.",
-                )
+            monto_pago = Decimal(str(pago.monto_pago))
 
-            aplicaciones_existentes = db.scalar(
-                select(func.count())
-                .select_from(AplicacionPago)
-                .where(AplicacionPago.pago_id == pago_id)
+            # 2. Calcular cuánto se ha aplicado anteriormente.
+            monto_aplicado_anterior = db.scalar(
+                select(
+                    func.coalesce(
+                        func.sum(AplicacionPago.monto_aplicado),
+                        0,
+                    )
+                ).where(AplicacionPago.pago_id == pago_id)
             )
 
-            if aplicaciones_existentes:
+            monto_aplicado_anterior = Decimal(
+                str(monto_aplicado_anterior or 0)
+            )
+
+            saldo_disponible = (
+                monto_pago - monto_aplicado_anterior
+            )
+
+            if saldo_disponible <= 0:
                 raise HTTPException(
                     status_code=409,
-                    detail="Este pago ya tiene aplicaciones registradas.",
+                    detail="Este pago ya está completamente conciliado.",
                 )
 
-            if total_aplicado != Decimal(str(pago.monto_pago)):
+            # 3. No permitir aplicar más dinero del disponible.
+            if total_aplicado > saldo_disponible:
                 raise HTTPException(
                     status_code=400,
                     detail=(
-                        "El total de los documentos debe coincidir "
-                        "exactamente con el monto del pago. "
-                        "No se aplicó ningún saldo."
+                        f"El monto solicitado supera el saldo disponible "
+                        f"del pago: ${saldo_disponible:,.0f}."
                     ),
                 )
 
+            # 4. Recuperar y bloquear los documentos.
             documentos_db = db.scalars(
                 select(DocumentoTributario)
                 .where(DocumentoTributario.id.in_(ids))
@@ -2296,49 +2608,70 @@ def aceptar_propuesta_conciliacion(
                 doc.id: doc for doc in documentos_db
             }
 
-            ruts = {doc.rut_cliente for doc in documentos_db}
+            # 5. Validar que todos los documentos sean del mismo cliente.
+            ruts = {
+                normalizar_rut(doc.rut_cliente)
+                for doc in documentos_db
+            }
 
-            if len(ruts) != 1:
+            if len(ruts) != 1 or None in ruts or "" in ruts:
                 raise HTTPException(
                     status_code=400,
                     detail=(
-                        "Los documentos pertenecen a distintos clientes. "
-                        "No se aplicó ningún saldo."
+                        "Los documentos deben pertenecer al mismo cliente "
+                        "y tener un RUT válido."
                     ),
                 )
 
             rut_documentos = next(iter(ruts))
 
-            # Seguridad: el RUT bancario detectado debe coincidir
-            # con el RUT de los documentos antes de conciliarlos.
+            # 6. Validar el RUT del movimiento bancario.
             movimiento = db.get(
                 MovimientoBancario,
                 pago.movimiento_bancario_id,
             )
+
             rut_pagador = normalizar_rut(
                 movimiento.rut_pagador_detectado
             ) if movimiento else None
-            rut_cliente_documentos = normalizar_rut(rut_documentos)
 
             if (
                 rut_pagador
-                and rut_cliente_documentos
-                and rut_pagador != rut_cliente_documentos
+                and rut_pagador != rut_documentos
             ):
                 raise HTTPException(
                     status_code=400,
                     detail=(
-                        "Conciliaci?n bloqueada: el RUT detectado "
+                        "Conciliación bloqueada: el RUT detectado "
                         "en la cartola no coincide con el RUT "
-                        "de los documentos. Verifica la identidad "
-                        "del pagador antes de continuar."
+                        "de los documentos."
                     ),
                 )
+
+            # 7. Mantener el mismo cliente durante todas las tandas.
+            if pago.cliente_id:
+                cliente_actual = db.get(Cliente, pago.cliente_id)
+
+                if (
+                    not cliente_actual
+                    or normalizar_rut(cliente_actual.rut)
+                    != rut_documentos
+                ):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            "El cliente asociado anteriormente al pago "
+                            "no coincide con los documentos."
+                        ),
+                    )
 
             if datos.cliente_id is not None:
                 cliente = db.get(Cliente, datos.cliente_id)
 
-                if not cliente or cliente.rut != rut_documentos:
+                if (
+                    not cliente
+                    or normalizar_rut(cliente.rut) != rut_documentos
+                ):
                     raise HTTPException(
                         status_code=400,
                         detail=(
@@ -2346,17 +2679,47 @@ def aceptar_propuesta_conciliacion(
                             "con el RUT de las facturas."
                         ),
                     )
+
+                if (
+                    pago.cliente_id
+                    and pago.cliente_id != cliente.id
+                ):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="No se permite cambiar el cliente del pago.",
+                    )
+
+            elif pago.cliente_id:
+                cliente = db.get(Cliente, pago.cliente_id)
+
             else:
-                cliente = db.scalar(
+                clientes = db.scalars(
                     select(Cliente)
-                    .where(Cliente.rut == rut_documentos)
-                    .limit(1)
+                ).all()
+
+                cliente = next(
+                    (
+                        c for c in clientes
+                        if normalizar_rut(c.rut) == rut_documentos
+                    ),
+                    None,
                 )
 
+            # 8. Validar saldo individual de cada documento.
             for item in datos.documentos:
                 doc = documentos_por_id[item.documento_id]
+
                 monto = Decimal(str(item.monto_aplicado))
-                saldo = Decimal(str(doc.saldo_pendiente))
+                saldo = Decimal(str(doc.saldo_pendiente or 0))
+
+                if saldo <= 0:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"El documento folio {doc.folio} "
+                            "ya no tiene saldo pendiente."
+                        ),
+                    )
 
                 if monto > saldo:
                     raise HTTPException(
@@ -2367,6 +2730,7 @@ def aceptar_propuesta_conciliacion(
                         ),
                     )
 
+            # 9. Registrar una nueva revisión por cada tanda.
             fecha_revision = datetime.utcnow()
 
             revision = RevisionConciliacion(
@@ -2377,12 +2741,16 @@ def aceptar_propuesta_conciliacion(
                 fecha_revision=fecha_revision,
                 observaciones=datos.observaciones,
                 evidencia_propuesta=(
-                    f"Documentos aceptados: {', '.join(map(str, ids))}"
+                    f"Aplicación registrada. Documentos: "
+                    f"{', '.join(map(str, ids))}. "
+                    f"Monto aplicado: {total_aplicado}"
                 ),
             )
+
             db.add(revision)
             db.flush()
 
+            # 10. Crear detalles y aplicaciones efectivas.
             for item in datos.documentos:
                 doc = documentos_por_id[item.documento_id]
                 monto = Decimal(str(item.monto_aplicado))
@@ -2409,31 +2777,55 @@ def aceptar_propuesta_conciliacion(
                 nuevo_saldo = (
                     Decimal(str(doc.saldo_pendiente)) - monto
                 )
+
                 doc.saldo_pendiente = nuevo_saldo
+                doc.estado_pago = (
+                    "PAGADO" if nuevo_saldo == 0 else "PARCIAL"
+                )
 
-                if nuevo_saldo == 0:
-                    doc.estado_pago = "PAGADO"
-                else:
-                    doc.estado_pago = "PARCIAL"
+            # 11. Actualizar el estado según el acumulado real.
+            monto_aplicado_total = (
+                monto_aplicado_anterior + total_aplicado
+            )
 
-            pago.estado = "conciliado"
+            saldo_restante = monto_pago - monto_aplicado_total
+
+            if saldo_restante == 0:
+                pago.estado = "conciliado"
+            else:
+                pago.estado = "parcialmente_conciliado"
+
             if cliente:
                 pago.cliente_id = cliente.id
 
             db.commit()
 
             return {
-                "mensaje": "Propuesta aceptada y conciliación registrada.",
+                "mensaje": "Aplicación registrada correctamente.",
                 "pago_id": pago.id,
                 "revision_id": revision.id,
                 "cliente_id": cliente.id if cliente else None,
-                "total_aplicado": float(total_aplicado),
+                "monto_pago": float(monto_pago),
+                "monto_aplicado_anterior": float(
+                    monto_aplicado_anterior
+                ),
+                "monto_aplicado_actual": float(total_aplicado),
+                "monto_aplicado_acumulado": float(
+                    monto_aplicado_total
+                ),
+                "saldo_disponible": float(saldo_restante),
+                "estado": pago.estado,
                 "documentos_actualizados": len(documentos_db),
             }
+
+        except HTTPException:
+            db.rollback()
+            raise
 
         except Exception:
             db.rollback()
             raise
+
 
 @app.post("/api/pagos/actualizar-identificacion")
 def actualizar_identificacion_pagos():

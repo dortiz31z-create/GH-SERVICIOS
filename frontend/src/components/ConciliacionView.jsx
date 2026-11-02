@@ -46,6 +46,15 @@ const formatoCLP = (valor) =>
 
 
 
+const obtenerSaldoDisponible = (pago) => {
+  if (pago?.saldo_disponible !== undefined && pago?.saldo_disponible !== null) {
+    return Number(pago.saldo_disponible)
+  }
+
+  return Number(pago?.monto_pago ?? 0)
+}
+
+
 const formatoFecha = (fecha) => {
 
   if (!fecha) return '—'
@@ -99,6 +108,10 @@ const estadoPago = (estado) => {
   }
 
 
+
+  if (['parcialmente_conciliado', 'parcialmente_conciliada', 'parcial'].includes(valor)) {
+    return { texto: 'Parcialmente conciliado', fondo: '#fef3c7', color: '#92400e' }
+  }
 
   if (
 
@@ -333,12 +346,17 @@ export default function ConciliacionView() {
   const [pagoSeleccionado, setPagoSeleccionado] = useState(null)
 
   const [propuestas, setPropuestas] = useState([])
+  const [historialPago, setHistorialPago] = useState(null)
+  const [cargandoHistorial, setCargandoHistorial] = useState(false)
+  const [errorHistorial, setErrorHistorial] = useState('')
 
 
 
   const [busqueda, setBusqueda] = useState('')
 
   const [filtroEstado, setFiltroEstado] = useState('todos')
+  const [paginaActual, setPaginaActual] = useState(1)
+  const [pagosPorPagina, setPagosPorPagina] = useState(10)
 
   const [fechaDesde, setFechaDesde] = useState('')
 
@@ -355,6 +373,7 @@ export default function ConciliacionView() {
   const [mensajeExito, setMensajeExito] = useState('')
   const [aceptandoPropuesta, setAceptandoPropuesta] = useState(false)
   const [propuestaPendienteConfirmacion, setPropuestaPendienteConfirmacion] = useState(null)
+  const [importesAplicacion, setImportesAplicacion] = useState({})
 
 
 
@@ -366,6 +385,7 @@ export default function ConciliacionView() {
 
     setCargandoPropuestas(false)
     setPropuestaPendienteConfirmacion(null)
+    setImportesAplicacion({})
 
   }, [])
 
@@ -429,7 +449,7 @@ export default function ConciliacionView() {
 
 
 
-  *// Permitir cerrar el modal con la tecla Escape.*
+  // Permitir cerrar el modal con la tecla Escape.
 
   useEffect(() => {
 
@@ -503,7 +523,8 @@ export default function ConciliacionView() {
 
         (filtroEstado === 'revision' && estado === 'en revisión') ||
 
-        (filtroEstado === 'conciliado' && estado === 'conciliado')
+        (filtroEstado === 'conciliado' && estado === 'conciliado') ||
+        (filtroEstado === 'parcial' && estado === 'parcialmente conciliado')
 
 
 
@@ -539,7 +560,21 @@ export default function ConciliacionView() {
 
   }, [pagos, busqueda, filtroEstado, fechaDesde, fechaHasta])
 
+  // La paginación se aplica después de los filtros para mantener
+  // la búsqueda y los indicadores generales independientes de la página.
+  const totalPaginas = Math.max(1, Math.ceil(pagosFiltrados.length / pagosPorPagina))
+  const pagosPaginados = useMemo(() => {
+    const inicio = (paginaActual - 1) * pagosPorPagina
+    return pagosFiltrados.slice(inicio, inicio + pagosPorPagina)
+  }, [pagosFiltrados, paginaActual, pagosPorPagina])
 
+  useEffect(() => {
+    setPaginaActual(1)
+  }, [busqueda, filtroEstado, fechaDesde, fechaHasta, pagosPorPagina])
+
+  useEffect(() => {
+    if (paginaActual > totalPaginas) setPaginaActual(totalPaginas)
+  }, [paginaActual, totalPaginas])
 
   const indicadores = useMemo(() => {
 
@@ -558,6 +593,10 @@ export default function ConciliacionView() {
     )
 
 
+
+    const parciales = pagos.filter(
+      (p) => estadoPago(p.estado).texto === 'Parcialmente conciliado'
+    )
 
     const conciliados = pagos.filter(
 
@@ -582,6 +621,7 @@ export default function ConciliacionView() {
       revision: revision.length,
 
       conciliados: conciliados.length,
+      parciales: parciales.length,
 
     }
 
@@ -647,6 +687,28 @@ export default function ConciliacionView() {
 
 
 
+  const verHistorial = async (pago) => {
+    setHistorialPago({ pago, datos: null })
+    setErrorHistorial('')
+    setCargandoHistorial(true)
+    try {
+      const respuesta = await fetch(`${API_URL}/api/pagos/${pago.pago_id}/historial`)
+      const datos = await respuesta.json()
+      if (!respuesta.ok) throw new Error(datos.detail || `No se pudo cargar el historial (${respuesta.status}).`)
+      setHistorialPago({ pago, datos })
+    } catch (e) {
+      setErrorHistorial(e.message)
+    } finally {
+      setCargandoHistorial(false)
+    }
+  }
+
+  const cerrarHistorial = () => {
+    setHistorialPago(null)
+    setErrorHistorial('')
+    setCargandoHistorial(false)
+  }
+
   const nombreClientePropuesta = (propuesta) =>
     propuesta?.cliente_nombre ||
     propuesta?.documentos?.find((doc) => doc.razon_social)?.razon_social ||
@@ -659,137 +721,115 @@ export default function ConciliacionView() {
 
   const abrirConfirmacion = (propuesta) => {
     const documentos = propuesta.documentos || []
-    const total = documentos.reduce(
-      (suma, doc) => suma + Number(doc.saldo_pendiente || 0),
-      0
-    )
+    const importesIniciales = {}
 
-    if (
-      Math.round(total) !==
-      Math.round(Number(pagoSeleccionado?.monto_pago || 0))
-    ) {
-      setError(
-        'No se puede continuar: el total de los documentos debe coincidir exactamente con el pago recibido.'
+    documentos.forEach((doc) => {
+      importesIniciales[doc.documento_id] = String(
+        Number(doc.saldo_pendiente || 0)
       )
-      return
-    }
+    })
 
+    setImportesAplicacion(importesIniciales)
     setError('')
     setPropuestaPendienteConfirmacion(propuesta)
   }
 
   const aceptarPropuesta = async (propuesta) => {
-
     if (!pagoSeleccionado || aceptandoPropuesta) return
 
-
-
     const documentos = propuesta.documentos || []
+    const documentosConImporte = documentos.map((doc) => {
+      const valor = importesAplicacion[doc.documento_id] ?? '0'
+      const importe = Number(valor)
+      const saldo = Number(doc.saldo_pendiente || 0)
 
-    const total = documentos.reduce(
+      return {
+        documento_id: doc.documento_id,
+        monto_aplicado: importe,
+        saldo_pendiente: saldo,
+      }
+    })
 
-      (suma, doc) => suma + Number(doc.saldo_pendiente || 0),
-
-      0
-
+    const importeInvalido = documentosConImporte.some(
+      (doc) =>
+        !Number.isFinite(doc.monto_aplicado) ||
+        doc.monto_aplicado < 0 ||
+        doc.monto_aplicado > doc.saldo_pendiente
     )
 
-
-
-    if (Math.round(total) !== Math.round(Number(pagoSeleccionado.monto_pago))) {
-
+    if (importeInvalido) {
       setError(
-
-        'No se puede aceptar: el total de los saldos de las facturas debe coincidir exactamente con el pago recibido.'
-
+        'Revisa los importes: deben ser números válidos, no negativos y no superar el saldo pendiente de cada factura.'
       )
-
       return
-
     }
 
+    const documentosAplicar = documentosConImporte.filter(
+      (doc) => doc.monto_aplicado > 0
+    )
 
+    if (documentosAplicar.length === 0) {
+      setError('Debes ingresar al menos un importe para aplicar.')
+      return
+    }
+
+    const totalAplicar = documentosAplicar.reduce(
+      (suma, doc) => suma + doc.monto_aplicado,
+      0
+    )
+
+    const montoDisponible = obtenerSaldoDisponible(pagoSeleccionado)
+
+    if (
+      !Number.isFinite(montoDisponible) ||
+      montoDisponible <= 0 ||
+      totalAplicar > montoDisponible
+    ) {
+      setError('El total aplicado no puede superar el saldo disponible del pago.')
+      return
+    }
 
     setError('')
     setMensajeExito('')
-
     setAceptandoPropuesta(true)
 
-    setError('')
-
-    setMensajeExito('')
-
-
-
     try {
-
       const respuesta = await fetch(
-
         `${API_URL}/api/pagos/${pagoSeleccionado.pago_id}/aceptar-propuesta`,
-
         {
-
           method: 'POST',
-
           headers: { 'Content-Type': 'application/json' },
-
           body: JSON.stringify({
-
             cliente_id: propuesta.cliente_id,
-
-            documentos: documentos.map((doc) => ({
-
+            documentos: documentosAplicar.map((doc) => ({
               documento_id: doc.documento_id,
-
-              monto_aplicado: Number(doc.saldo_pendiente),
-
+              monto_aplicado: doc.monto_aplicado,
             })),
-
-            observaciones: 'Propuesta aceptada manualmente desde conciliación bancaria.',
-
+            observaciones:
+              'Propuesta revisada y aceptada manualmente desde conciliación bancaria.',
           }),
-
         }
-
       )
-
-
 
       const resultado = await respuesta.json()
 
-
-
       if (!respuesta.ok) {
-
         throw new Error(
-
           resultado.detail || 'No se pudo registrar la conciliación.'
-
         )
-
       }
-
-
 
       setMensajeExito(
         resultado.mensaje || 'Conciliación registrada correctamente.'
       )
-      setPropuestaPendienteConfirmacion(null)
       cerrarModal()
       await cargarPagos()
-
     } catch (e) {
-
       setError(e.message)
-
     } finally {
-
       setAceptandoPropuesta(false)
-
     }
-
   }
-
 
 
   return (
@@ -1072,6 +1112,14 @@ export default function ConciliacionView() {
 
         />
 
+        <Indicador
+          titulo="Parcialmente conciliados"
+          valor={cargandoPagos ? '—' : indicadores.parciales}
+          detalle="Pagos con saldo pendiente"
+          color="#b45309"
+          icono="◐"
+        />
+
       </div>
 
 
@@ -1279,6 +1327,7 @@ export default function ConciliacionView() {
               <option value="revision">En revisión</option>
 
               <option value="conciliado">Conciliados</option>
+              <option value="parcial">Parcialmente conciliados</option>
 
             </select>
 
@@ -1536,7 +1585,7 @@ export default function ConciliacionView() {
 
               <tbody>
 
-                {pagosFiltrados.map((pago) => {
+                {pagosPaginados.map((pago) => {
 
                   const estado = estadoPago(pago.estado)
 
@@ -1689,41 +1738,10 @@ export default function ConciliacionView() {
 
 
                       <td style={celdaTabla(seleccionado)}>
-
-                        <button
-
-                          type="button"
-
-                          style={{
-
-                            ...boton,
-
-                            padding: '8px 11px',
-
-                            fontSize: 12,
-
-                            borderColor: seleccionado
-
-                              ? colores.azul
-
-                              : colores.borde,
-
-                            color: seleccionado
-
-                              ? colores.azul
-
-                              : colores.texto,
-
-                          }}
-
-                          onClick={() => verPropuestas(pago)}
-
-                        >
-
-                          Ver propuestas →
-
-                        </button>
-
+                        <div style={{ display: 'flex', gap: 7, alignItems: 'center' }}>
+                          <button type="button" style={{ ...boton, padding: '8px 11px', fontSize: 12 }} onClick={() => verPropuestas(pago)}>Ver propuestas →</button>
+                          <button type="button" style={{ ...boton, padding: '8px 11px', fontSize: 12, background: '#f8fafc' }} onClick={() => verHistorial(pago)}>Historial</button>
+                        </div>
                       </td>
 
                     </tr>
@@ -1736,6 +1754,37 @@ export default function ConciliacionView() {
 
             </table>
 
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '14px 4px 2px', borderTop: `1px solid ${colores.borde}`, marginTop: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 9, color: colores.secundario, fontSize: 12 }}>
+                <span>Mostrar</span>
+                <select
+                  value={pagosPorPagina}
+                  onChange={(e) => setPagosPorPagina(Number(e.target.value))}
+                  aria-label="Pagos por página"
+                  style={{ ...boton, padding: '7px 9px', color: colores.texto, background: '#fff' }}
+                >
+                  <option value={10}>10</option>
+                  <option value={20}>20</option>
+                  <option value={50}>50</option>
+                </select>
+                <span>por página · {pagosFiltrados.length === 0 ? 0 : (paginaActual - 1) * pagosPorPagina + 1}–{Math.min(paginaActual * pagosPorPagina, pagosFiltrados.length)} de {pagosFiltrados.length} pagos</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <button
+                  type="button"
+                  disabled={paginaActual <= 1}
+                  onClick={() => setPaginaActual((pagina) => Math.max(1, pagina - 1))}
+                  style={{ ...boton, padding: '8px 12px', opacity: paginaActual <= 1 ? 0.45 : 1, cursor: paginaActual <= 1 ? 'not-allowed' : 'pointer' }}
+                >Anterior</button>
+                <span style={{ color: colores.secundario, fontSize: 12, minWidth: 75, textAlign: 'center' }}>Página {paginaActual} de {totalPaginas}</span>
+                <button
+                  type="button"
+                  disabled={paginaActual >= totalPaginas}
+                  onClick={() => setPaginaActual((pagina) => Math.min(totalPaginas, pagina + 1))}
+                  style={{ ...boton, padding: '8px 12px', opacity: paginaActual >= totalPaginas ? 0.45 : 1, cursor: paginaActual >= totalPaginas ? 'not-allowed' : 'pointer' }}
+                >Siguiente</button>
+              </div>
+            </div>
           </div>
 
         )}
@@ -2595,40 +2644,29 @@ export default function ConciliacionView() {
                         borderTop: `1px solid ${colores.borde}`,
                       }}
                     >
-                      {Math.round(Number(propuesta.total_documentos || 0)) !==
-                      Math.round(Number(pagoSeleccionado.monto_pago || 0)) ? (
-                        <span style={{ color: '#b45309', fontSize: 12 }}>
-                          No se puede aceptar: el total de las facturas no coincide
-                          con el pago recibido.
-                        </span>
-                      ) : (
-                        <span style={{ color: '#15803d', fontSize: 12 }}>
-                          El total coincide con el pago. Revisa los documentos antes de confirmar.
-                        </span>
-                      )}
+                      <span style={{ color: '#15803d', fontSize: 12 }}>
+                        Puedes revisar los documentos y definir cuánto aplicar a cada factura.
+                      </span>
 
                       <button
                         type="button"
                         disabled={
                           aceptandoPropuesta ||
-                          Math.round(Number(propuesta.total_documentos || 0)) !==
-                            Math.round(Number(pagoSeleccionado.monto_pago || 0))
+                          !(propuesta.documentos || []).length
                         }
                         onClick={() => abrirConfirmacion(propuesta)}
                         style={{
                           ...boton,
                           background:
                             aceptandoPropuesta ||
-                            Math.round(Number(propuesta.total_documentos || 0)) !==
-                              Math.round(Number(pagoSeleccionado.monto_pago || 0))
+                            !(propuesta.documentos || []).length
                               ? '#94a3b8'
                               : '#2563eb',
                           color: '#fff',
                           padding: '10px 16px',
                           cursor:
                             aceptandoPropuesta ||
-                            Math.round(Number(propuesta.total_documentos || 0)) !==
-                              Math.round(Number(pagoSeleccionado.monto_pago || 0))
+                            !(propuesta.documentos || []).length
                               ? 'not-allowed'
                               : 'pointer',
                         }}
@@ -2729,18 +2767,40 @@ export default function ConciliacionView() {
       {propuestaPendienteConfirmacion && pagoSeleccionado && (() => {
         const propuesta = propuestaPendienteConfirmacion
         const documentos = propuesta.documentos || []
-        const total = documentos.reduce(
-          (suma, doc) => suma + Number(doc.saldo_pendiente || 0),
+
+        const importesNumericos = documentos.map((doc) => {
+          const valor = importesAplicacion[doc.documento_id] ?? '0'
+          return {
+            importe: Number(valor),
+            saldo: Number(doc.saldo_pendiente || 0),
+          }
+        })
+
+        const total = importesNumericos.reduce(
+          (suma, item) =>
+            suma + (Number.isFinite(item.importe) ? item.importe : 0),
           0
         )
+
+        const hayImportesInvalidos = importesNumericos.some(
+          (item) =>
+            !Number.isFinite(item.importe) ||
+            item.importe < 0 ||
+            item.importe > item.saldo
+        )
+
         const clienteNombre = nombreClientePropuesta(propuesta)
         const clienteRut = rutClientePropuesta(propuesta)
         const clienteVinculado = Boolean(
           propuesta.cliente_id && clienteNombre.trim() && clienteRut.trim()
         )
+
+        const montoDisponible = obtenerSaldoDisponible(pagoSeleccionado)
         const montoCoincide =
-          Math.round(total) ===
-          Math.round(Number(pagoSeleccionado.monto_pago || 0))
+          total > 0 &&
+          Number.isFinite(montoDisponible) &&
+          total <= montoDisponible &&
+          !hayImportesInvalidos
 
         return (
           <div
@@ -2868,6 +2928,12 @@ export default function ConciliacionView() {
                     {formatoCLP(pagoSeleccionado.monto_pago)}
                   </strong>
                   <div style={{ color: colores.secundario, fontSize: 12, marginTop: 4 }}>CLP</div>
+                  <div style={{ color: colores.secundario, fontSize: 12, marginTop: 9 }}>
+                    Saldo disponible para aplicar
+                  </div>
+                  <strong style={{ display: 'block', color: colores.verde, fontSize: 18, marginTop: 3 }}>
+                    {formatoCLP(montoDisponible)}
+                  </strong>
                 </div>
               </div>
 
@@ -2887,27 +2953,58 @@ export default function ConciliacionView() {
                 <strong style={{ display: 'block', marginBottom: 12 }}>Documentos que se aplicarán</strong>
                 <div style={{ overflowX: 'auto' }}>
                   <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-                    <thead>
-                      <tr style={{ background: '#f8fafc', textAlign: 'left' }}>
-                        <th style={celdaModal}>Tipo</th>
-                        <th style={celdaModal}>Folio</th>
-                        <th style={{ ...celdaModal, textAlign: 'right' }}>Saldo a aplicar</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {documentos.map((doc) => (
-                        <tr key={doc.documento_id}>
-                          <td style={celdaModal}>{doc.tipo_documento || '—'}</td>
-                          <td style={{ ...celdaModal, fontWeight: 700 }}>{doc.folio || '—'}</td>
-                          <td style={{ ...celdaModal, textAlign: 'right', whiteSpace: 'nowrap' }}>
-                            {formatoCLP(doc.saldo_pendiente)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
+                  <thead>
+  <tr style={{ background: '#f8fafc', textAlign: 'left' }}>
+    <th style={celdaModal}>Tipo</th>
+    <th style={celdaModal}>Folio</th>
+    <th style={{ ...celdaModal, textAlign: 'right' }}>Saldo pendiente</th>
+    <th style={{ ...celdaModal, textAlign: 'right' }}>Importe a aplicar</th>
+  </tr>
+</thead>
+
+<tbody>
+  {documentos.map((doc) => (
+    <tr key={doc.documento_id}>
+      <td style={celdaModal}>{doc.tipo_documento || '—'}</td>
+
+      <td style={{ ...celdaModal, fontWeight: 700 }}>
+        {doc.folio || '—'}
+      </td>
+
+      <td style={{ ...celdaModal, textAlign: 'right', whiteSpace: 'nowrap' }}>
+        {formatoCLP(doc.saldo_pendiente)}
+      </td>
+
+      <td style={{ ...celdaModal, textAlign: 'right' }}>
+        <input
+          type="number"
+          min="0"
+          max={doc.saldo_pendiente}
+          step="1"
+          value={importesAplicacion[doc.documento_id] ?? 0}
+          onChange={(e) =>
+            setImportesAplicacion((anterior) => ({
+              ...anterior,
+              [doc.documento_id]: e.target.value,
+            }))
+          }
+          style={{
+            width: 125,
+            padding: 8,
+            border: `1px solid ${colores.borde}`,
+            borderRadius: 7,
+            textAlign: 'right',
+          }}
+        />
+      </td>
+    </tr>
+  ))}
+</tbody>
                     <tfoot>
                       <tr>
-                        <td colSpan={2} style={{ ...celdaModal, fontWeight: 700 }}>Total propuesto</td>
+                        <td colSpan={3} style={{ ...celdaModal, fontWeight: 700 }}>
+                          Total a aplicar
+                        </td>
                         <td style={{ ...celdaModal, fontWeight: 800, textAlign: 'right', whiteSpace: 'nowrap' }}>
                           {formatoCLP(total)}
                         </td>
@@ -2918,7 +3015,7 @@ export default function ConciliacionView() {
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginTop: 12, paddingTop: 12, borderTop: `1px solid ${colores.borde}` }}>
                   <span style={{ color: colores.secundario, fontSize: 12 }}>Diferencia respecto al pago</span>
                   <strong style={{ color: montoCoincide ? colores.verde : colores.rojo }}>
-                    {formatoCLP(Number(pagoSeleccionado.monto_pago) - total)}
+                    {formatoCLP(montoDisponible - total)}
                   </strong>
                 </div>
               </div>
@@ -2948,9 +3045,21 @@ export default function ConciliacionView() {
                 </div>
               )}
 
-              {!montoCoincide && (
+              {hayImportesInvalidos && (
                 <div role="alert" style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b', borderRadius: 11, padding: 13, marginTop: 12, fontSize: 12 }}>
-                  El total de los documentos no coincide con el pago. Resuelve la diferencia antes de continuar.
+                  Hay importes inválidos. Cada importe debe ser igual o superior a cero y no puede superar el saldo pendiente de su factura.
+                </div>
+              )}
+
+              {total > montoDisponible && (
+                <div role="alert" style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b', borderRadius: 11, padding: 13, marginTop: 12, fontSize: 12 }}>
+                  El total a aplicar supera el saldo disponible del pago.
+                </div>
+              )}
+
+              {total > 0 && total < montoDisponible && !hayImportesInvalidos && (
+                <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1e40af', borderRadius: 11, padding: 13, marginTop: 12, fontSize: 12 }}>
+                  Quedará un remanente de {formatoCLP(montoDisponible - total)} sin aplicar. Podrá quedar pendiente para una conciliación posterior.
                 </div>
               )}
 
@@ -2991,6 +3100,30 @@ export default function ConciliacionView() {
           </div>
         )
       })()}
+
+      {historialPago && (
+        <div role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) cerrarHistorial() }} style={{ position: 'fixed', inset: 0, zIndex: 10002, background: 'rgba(15,23,42,.62)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 18, boxSizing: 'border-box' }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="titulo-historial-pago" style={{ width: '100%', maxWidth: 900, maxHeight: '90vh', overflowY: 'auto', background: '#fff', borderRadius: 16, padding: 24, boxSizing: 'border-box', boxShadow: '0 25px 80px rgba(0,0,0,.25)' }}>
+            <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, borderBottom: `1px solid ${colores.borde}`, paddingBottom: 15, marginBottom: 18 }}>
+              <div><div style={{ color: colores.azul, fontSize: 11, fontWeight: 700 }}>TRAZABILIDAD</div><h2 id="titulo-historial-pago" style={{ margin: '5px 0', fontSize: 22 }}>Historial del pago #{historialPago.pago.pago_id}</h2><div style={{ color: colores.secundario, fontSize: 12 }}>{formatoFecha(historialPago.pago.fecha_pago)}</div></div>
+              <button type="button" onClick={cerrarHistorial} style={boton} aria-label="Cerrar historial">×</button>
+            </header>
+            {cargandoHistorial ? <p style={{ color: colores.secundario, padding: 24, textAlign: 'center' }}>Cargando historial…</p> : errorHistorial ? <div role="alert" style={{ background: '#fef2f2', color: '#991b1b', padding: 13, borderRadius: 9 }}>{errorHistorial}</div> : historialPago.datos && (() => {
+              const { pago, aplicaciones = [], revisiones = [] } = historialPago.datos
+              return <>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(170px,1fr))', gap: 10, marginBottom: 20 }}>
+                  {[['Monto original', pago.monto_original], ['Total aplicado', pago.total_aplicado], ['Saldo disponible', pago.saldo_disponible]].map(([titulo, valor]) => <div key={titulo} style={{ background: '#f8fafc', border: `1px solid ${colores.borde}`, borderRadius: 11, padding: 14 }}><div style={{ color: colores.secundario, fontSize: 12 }}>{titulo}</div><strong style={{ display: 'block', marginTop: 7, fontSize: 20 }}>{formatoCLP(valor)}</strong></div>)}
+                </div>
+                <h3 style={{ fontSize: 17, margin: '0 0 10px' }}>Aplicaciones registradas ({aplicaciones.length})</h3>
+                {aplicaciones.length === 0 ? <p style={{ color: colores.secundario, fontSize: 13, padding: 12, background: '#f8fafc', borderRadius: 9 }}>Este pago todavía no tiene aplicaciones registradas.</p> : <div style={{ overflowX: 'auto', marginBottom: 22 }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, minWidth: 650 }}><thead><tr style={{ background: '#f8fafc' }}>{['Documento', 'RUT / Razón social', 'Fecha aplicación', 'Importe', 'Saldo actual', 'Responsable'].map(x => <th key={x} style={{ ...celdaModal, textAlign: 'left' }}>{x}</th>)}</tr></thead><tbody>{aplicaciones.map(item => <tr key={item.id}><td style={celdaModal}><strong>{item.tipo_documento ?? '—'} · Folio {item.folio ?? '—'}</strong><div style={{ color: colores.secundario, marginTop: 3 }}>ID documento: {item.documento_id}</div></td><td style={celdaModal}>{item.rut_cliente || '—'}<div style={{ color: colores.secundario, marginTop: 3 }}>{item.razon_social || '—'}</div></td><td style={celdaModal}>{formatoFecha(item.fecha_aplicacion)}<div style={{ color: colores.secundario, marginTop: 3 }}>Registro: {item.fecha_registro ? new Date(item.fecha_registro).toLocaleString('es-CL') : '—'}</div></td><td style={{ ...celdaModal, textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 700 }}>{formatoCLP(item.monto_aplicado)}</td><td style={{ ...celdaModal, textAlign: 'right', whiteSpace: 'nowrap' }}>{item.saldo_pendiente_actual == null ? '—' : formatoCLP(item.saldo_pendiente_actual)}</td><td style={celdaModal}>{item.usuario?.nombre || 'No registrado'}{item.observaciones && <div style={{ color: colores.secundario, marginTop: 4, whiteSpace: 'normal' }}>{item.observaciones}</div>}</td></tr>)}</tbody></table></div>}
+                <h3 style={{ fontSize: 17, margin: '0 0 10px' }}>Revisiones ({revisiones.length})</h3>
+                {revisiones.length === 0 ? <p style={{ color: colores.secundario, fontSize: 13, padding: 12, background: '#f8fafc', borderRadius: 9 }}>No hay revisiones registradas para este pago.</p> : revisiones.map(revision => <article key={revision.id} style={{ border: `1px solid ${colores.borde}`, borderRadius: 11, padding: 14, marginBottom: 10 }}><div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}><strong>Revisión #{revision.id} · {revision.estado}</strong><span style={{ color: colores.secundario, fontSize: 12 }}>{revision.fecha_revision ? new Date(revision.fecha_revision).toLocaleString('es-CL') : 'Fecha de revisión no registrada'}</span></div><div style={{ color: colores.secundario, fontSize: 12, marginTop: 5 }}>Responsable: {revision.usuario?.nombre || 'No registrado'}</div>{revision.observaciones && <p style={{ fontSize: 13, margin: '9px 0' }}>{revision.observaciones}</p>}{revision.detalles?.length > 0 && <div style={{ overflowX: 'auto', marginTop: 9 }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}><thead><tr><th style={{ ...celdaModal, textAlign: 'left' }}>Documento propuesto</th><th style={{ ...celdaModal, textAlign: 'right' }}>Importe propuesto</th></tr></thead><tbody>{revision.detalles.map((detalle, i) => <tr key={`${revision.id}-${detalle.documento_id}-${i}`}><td style={celdaModal}>{detalle.tipo_documento ?? '—'} · Folio {detalle.folio ?? '—'}</td><td style={{ ...celdaModal, textAlign: 'right' }}>{formatoCLP(detalle.monto_propuesto)}</td></tr>)}</tbody></table></div>}</article>)}
+              </>
+            })()}
+            <footer style={{ display: 'flex', justifyContent: 'flex-end', borderTop: `1px solid ${colores.borde}`, paddingTop: 15, marginTop: 18 }}><button type="button" onClick={cerrarHistorial} style={{ ...boton, padding: '10px 18px' }}>Cerrar</button></footer>
+          </section>
+        </div>
+      )}
 
     </div>
 
