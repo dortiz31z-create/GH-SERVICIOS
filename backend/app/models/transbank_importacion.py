@@ -1,7 +1,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, Integer, String, Text
+from sqlalchemy import DateTime, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
@@ -10,6 +10,13 @@ from app.models.base import Base
 class TransbankImportacion(Base):
     __tablename__ = "transbank_importaciones"
 
+    __table_args__ = (
+        UniqueConstraint(
+            "sha256",
+            name="uq_transbank_importacion_sha256",
+        ),
+    )
+
     id: Mapped[int] = mapped_column(
         primary_key=True,
         autoincrement=True,
@@ -17,6 +24,11 @@ class TransbankImportacion(Base):
 
     nombre_archivo: Mapped[str] = mapped_column(
         String(255),
+        nullable=False,
+    )
+
+    sha256: Mapped[str] = mapped_column(
+        String(64),
         nullable=False,
     )
 
@@ -57,6 +69,12 @@ class TransbankImportacion(Base):
         String(30),
         nullable=False,
         default="PENDIENTE",
+        index=True,
+    )
+
+    ruta_archivo_original: Mapped[str | None] = mapped_column(
+        String(500),
+        nullable=True,
     )
 
     observaciones: Mapped[str | None] = mapped_column(
