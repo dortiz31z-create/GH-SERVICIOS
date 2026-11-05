@@ -29,6 +29,10 @@ from app.models.transbank_importacion import TransbankImportacion
 from app.models.transbank_operacion import TransbankOperacion
 from app.models.transbank_liquidacion import TransbankLiquidacion
 from app.models.transbank_liquidacion_detalle import TransbankLiquidacionDetalle
+from app.models.transbank_importacion_operacion import TransbankImportacionOperacion
+from app.models.transbank_cargo_servicio import TransbankCargoServicio
+from app.models.transbank_importacion_cargo_servicio import TransbankImportacionCargoServicio
+from app.models.transbank_importacion_liquidacion import TransbankImportacionLiquidacion
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

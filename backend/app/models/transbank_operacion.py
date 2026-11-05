@@ -21,8 +21,9 @@ class TransbankOperacion(Base):
 
     __table_args__ = (
         UniqueConstraint(
-            "identificador_operacion",
-            name="uq_transbank_identificador_operacion",
+            "codigo_comercio",
+            "numero_unico",
+            name="uq_transbank_comercio_numero_unico",
         ),
     )
 
@@ -31,21 +32,29 @@ class TransbankOperacion(Base):
         autoincrement=True,
     )
 
-    importacion_id: Mapped[int] = mapped_column(
-        ForeignKey("transbank_importaciones.id"),
-        nullable=False,
-        index=True,
-    )
-
     documento_tributario_id: Mapped[int | None] = mapped_column(
         ForeignKey("documentos_tributarios.id"),
         nullable=True,
         index=True,
     )
 
-    identificador_operacion: Mapped[str] = mapped_column(
-        String(150),
+    codigo_comercio: Mapped[str] = mapped_column(
+        String(50),
         nullable=False,
+        index=True,
+    )
+
+    numero_unico: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+        index=True,
+    )
+
+    tipo_registro: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+        default="VENTA",
+        index=True,
     )
 
     fecha_operacion: Mapped[date] = mapped_column(
@@ -75,15 +84,19 @@ class TransbankOperacion(Base):
         nullable=True,
     )
 
+    cuenta_abono: Mapped[str | None] = mapped_column(
+    String(150),
+    nullable=True,
+)
+
     codigo_autorizacion: Mapped[str | None] = mapped_column(
         String(50),
         nullable=True,
     )
 
-    numero_unico: Mapped[str | None] = mapped_column(
-        String(100),
+    codigo_autorizacion_anulacion: Mapped[str | None] = mapped_column(
+        String(50),
         nullable=True,
-        index=True,
     )
 
     tid: Mapped[str | None] = mapped_column(

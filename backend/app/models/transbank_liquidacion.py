@@ -1,15 +1,17 @@
-from datetime import datetime
+
+from datetime import date, datetime
+from decimal import Decimal
+
 from sqlalchemy import (
-    Column,
-    Integer,
-    String,
     Date,
     DateTime,
-    Numeric,
-    Text,
     ForeignKey,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
 )
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
 
@@ -17,63 +19,112 @@ from app.models.base import Base
 class TransbankLiquidacion(Base):
     __tablename__ = "transbank_liquidaciones"
 
-    id = Column(Integer, primary_key=True, index=True)
-
-    importacion_id = Column(
-        Integer,
-        ForeignKey("transbank_importaciones.id"),
-        nullable=False,
-        index=True
+    __table_args__ = (
+        UniqueConstraint(
+            "clave_agrupacion",
+            name="uq_transbank_liquidacion_clave",
+        ),
     )
 
-    movimiento_bancario_id = Column(
-        Integer,
+    id: Mapped[int] = mapped_column(
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    # Asociación bancaria exclusivamente manual.
+    movimiento_bancario_id: Mapped[int | None] = mapped_column(
         ForeignKey("movimientos_bancarios.id"),
         nullable=True,
-        index=True
+        index=True,
     )
 
-    fecha_liquidacion = Column(Date, nullable=False, index=True)
+    # Fecha de liquidación confirmada, si se dispone de ella.
+    fecha_liquidacion: Mapped[date | None] = mapped_column(
+        Date,
+        nullable=True,
+        index=True,
+    )
 
-    fecha_abono = Column(Date, nullable=True, index=True)
+    # Fecha de abono informada por Transbank.
+    fecha_abono: Mapped[date | None] = mapped_column(
+        Date,
+        nullable=True,
+        index=True,
+    )
 
-    comercio = Column(String(150), nullable=True)
+    codigo_comercio: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+        index=True,
+    )
 
-    modalidad = Column(String(30), nullable=True)
+    comercio: Mapped[str | None] = mapped_column(
+        String(150),
+        nullable=True,
+    )
 
-    monto_bruto = Column(Numeric(15, 2), nullable=False)
+    # Cuenta indicada en el archivo DAT.
+    cuenta_abono: Mapped[str | None] = mapped_column(
+        String(150),
+        nullable=True,
+    )
 
-    comision = Column(
+    modalidad: Mapped[str | None] = mapped_column(
+        String(30),
+        nullable=True,
+    )
+
+    # Identificador estable de la agrupación preliminar.
+    clave_agrupacion: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        index=True,
+    )
+
+    monto_bruto: Mapped[Decimal] = mapped_column(
         Numeric(15, 2),
         nullable=False,
-        default=0
+        default=Decimal("0"),
     )
 
-    iva_comision = Column(
+    comision: Mapped[Decimal] = mapped_column(
         Numeric(15, 2),
         nullable=False,
-        default=0
+        default=Decimal("0"),
     )
 
-    otros_descuentos = Column(
+    iva_comision: Mapped[Decimal] = mapped_column(
         Numeric(15, 2),
         nullable=False,
-        default=0
+        default=Decimal("0"),
     )
 
-    monto_neto = Column(Numeric(15, 2), nullable=False)
+    otros_descuentos: Mapped[Decimal] = mapped_column(
+        Numeric(15, 2),
+        nullable=False,
+        default=Decimal("0"),
+    )
 
-    estado = Column(
+    monto_neto: Mapped[Decimal] = mapped_column(
+        Numeric(15, 2),
+        nullable=False,
+        default=Decimal("0"),
+    )
+
+    estado: Mapped[str] = mapped_column(
         String(30),
         nullable=False,
         default="PENDIENTE",
-        index=True
+        index=True,
     )
 
-    observaciones = Column(Text, nullable=True)
+    observaciones: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
 
-    creado_en = Column(
+    creado_en: Mapped[datetime] = mapped_column(
         DateTime,
+        nullable=False,
         default=datetime.utcnow,
-        nullable=False
     )

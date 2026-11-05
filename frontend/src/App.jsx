@@ -6,6 +6,8 @@ import EvaluacionesCredito from './components/EvaluacionesCredito'
 
 import ConciliacionView from './components/ConciliacionView'
 
+import TransbankView from './components/TransbankView'
+
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000'
 
@@ -253,6 +255,19 @@ function App() {
 
           </div>
 
+          <div
+            style={{
+              ...styles.navItem,
+              ...(vista === 'transbank'
+                ? styles.navItemActive
+                : {}),
+            }}
+            onClick={() => cambiarVista('transbank')}
+          >
+            <span>💳</span>
+            Transbank
+          </div>
+
 
           <div
 
@@ -343,6 +358,7 @@ function App() {
 
               {vista === 'conciliacion' && 'Conciliación'}
               {vista === 'credito' && 'Crédito'}
+              {vista === 'transbank' && 'Transbank'}
 
             </h1>
 
@@ -457,6 +473,11 @@ function App() {
         {/* CRÉDITO */}
         {vista === 'credito' && (
           <EvaluacionesCredito />
+        )}
+
+        {/* TRANSBANK */}
+        {vista === 'transbank' && (
+          <TransbankView />
         )}
 
 
