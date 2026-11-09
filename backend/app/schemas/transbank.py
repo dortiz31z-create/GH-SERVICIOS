@@ -158,3 +158,28 @@ class TransbankPrevisualizacionRespuesta(BaseModel):
     total_iva_servicios: Decimal
 
     observaciones: list[str] = Field(default_factory=list)
+
+
+class TransbankImportacionResultadoRespuesta(BaseModel):
+    id: int
+    nombre_archivo: str
+    sha256: str
+    modalidad: str | None
+
+    total_registros: int
+    registros_validos: int
+    registros_observados: int
+
+    cantidad_ventas: int
+    cantidad_ajustes: int
+    cantidad_servicios: int
+
+    operaciones_nuevas: int
+    operaciones_reutilizadas: int
+
+    cargos_servicio_nuevos: int
+    cargos_servicio_reutilizados: int
+
+    estado: str
+    observaciones: str | None
+    creado_en: datetime
