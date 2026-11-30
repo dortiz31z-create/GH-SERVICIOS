@@ -58,6 +58,9 @@ from app.schemas.documentacion_credito import DocumentacionCreditoRespuesta
 from app.schemas.decision_credito import DecisionCredito
 from app.schemas.trayectoria_credito import ValidacionTrayectoriaCredito
 from app.routers.transbank import router as transbank_router
+from app.routers.santander import router as santander_router
+from app.routers.bancos import router as bancos_router
+
 
 
 app = FastAPI(
@@ -71,7 +74,8 @@ app = FastAPI(
 )
 
 app.include_router(transbank_router)
-
+app.include_router(santander_router)
+app.include_router(bancos_router)
 
 
 

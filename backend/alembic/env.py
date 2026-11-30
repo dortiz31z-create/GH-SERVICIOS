@@ -15,6 +15,7 @@ from app.models.documento_tributario import DocumentoTributario
 from app.models.cuenta_bancaria_gh import CuentaBancariaGH
 from app.models.importacion_bancaria import ImportacionBancaria
 from app.models.movimiento_bancario import MovimientoBancario
+from app.models.identidad_movimiento_bancario import IdentidadMovimientoBancario
 from app.models.pago import Pago
 from app.models.aplicacion_pago import AplicacionPago
 from app.models.conciliacion import Conciliacion

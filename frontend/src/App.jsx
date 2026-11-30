@@ -8,6 +8,8 @@ import ConciliacionView from './components/ConciliacionView'
 
 import TransbankView from './components/TransbankView'
 
+import BancosView from './components/BancosView'
+
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000'
 
@@ -455,17 +457,7 @@ function App() {
         )}
 
 
-        {vista === 'bancos' && (
-
-          <ModuloProximamente
-
-            titulo="Bancos"
-
-            descripcion="Aquí gestionaremos las cuentas bancarias e importaciones de cartolas."
-
-          />
-
-        )}
+{vista === 'bancos' && <BancosView />}
 
 
 {vista === 'conciliacion' && <ConciliacionView />}
