@@ -26,6 +26,8 @@ from app.models.evaluacion_credito import EvaluacionCredito
 from app.models.documento_credito import DocumentoCredito
 from app.models.revision_conciliacion import RevisionConciliacion
 from app.models.detalle_revision_conciliacion import DetalleRevisionConciliacion
+from app.models.grupo_empresarial import GrupoEmpresarial
+from app.models.grupo_cliente import GrupoCliente
 from app.models.transbank_importacion import TransbankImportacion
 from app.models.transbank_operacion import TransbankOperacion
 from app.models.transbank_liquidacion import TransbankLiquidacion
